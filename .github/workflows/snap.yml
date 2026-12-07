@@ -1,21 +1,54 @@
-name: snap
+name: snap-build-and-test
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
   push:
     branches:
-      - oibaf-latest-core24
-      - kisak-fresh-core24
-      - kisak-turtle-core24
+      - "*-core[0-9]*"
+    paths-ignore:
+      - "**.md"
   workflow_dispatch:
 
 jobs:
   snap:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - uses: snapcore/action-build@v1
-      id: snapcraft
-    - uses: actions/upload-artifact@v4
-      with:
-        name: 'snap'
-        path: ${{ steps.snapcraft.outputs.snap}}
+      - uses: actions/checkout@v4
+      - uses: snapcore/action-build@v1
+        id: snapcraft
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "snap-${{ github.base_ref || github.ref_name }}"
+          path: ${{ steps.snapcraft.outputs.snap}}
+
+  test:
+    needs: snap
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: canonical/gaming-graphics-test-suite
+          path: tests/suite
+      - uses: actions/download-artifact@v8
+        with:
+          name: "snap-${{ github.base_ref || github.ref_name }}"
+          path: artifact
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y weston xwayland
+      - name: Start headless compositor (Wayland + Xwayland)
+        run: tests/start-compositor.sh "$RUNNER_TEMP/weston.log"
+      - name: Set up snaps
+        run: tests/setup.sh artifact/*.snap
+      - name: Run tests
+        run: snap run --shell gaming-graphics-tester.shell -c "$PWD/tests/suite/src/run-all.sh"
+      - name: Dump diagnostics
+        if: failure()
+        run: tests/diagnostics.sh "$RUNNER_TEMP/weston.log" 2>&1 | tee "$RUNNER_TEMP/diagnostics.txt"
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostics
+          path: ${{ runner.temp }}/diagnostics.txt
